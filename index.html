@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Clasificador de Frutas (ONNX)</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 700px; margin: 40px auto; text-align: center; }
+    #preview img { max-width: 250px; margin-top: 10px; }
+    button { margin-top: 15px; padding: 10px 18px; font-size: 15px; cursor: pointer; }
+    #result { margin-top: 15px; font-weight: bold; font-size: 18px; }
+    #status { margin-top: 10px; font-size: 14px; color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+</head>
+<body>
+  <h1>Clasificador de frutas (imagen)</h1>
+
+  <p id="status">Cargando modelo ONNX...</p>
+
+  <input type="file" id="fileInput" accept="image/*" />
+  <br>
+  <button id="btnPredict" disabled>Clasificar imagen</button>
+
+  <div id="preview"></div>
+  <p id="result"></p>
+
+  <!-- Canvas oculto 28x28 para preprocesar -->
+  <canvas id="canvas" width="28" height="28" style="display:none;"></canvas>
+
+  <script>
+    let session = null;
+
+    // MISMAS FRUTAS QUE USASTE EN Colab (selected_classes)
+    const classNames = [
+      "Apple Braeburn",
+      "Banana",
+      "Grape White",
+      "Kiwi",
+      "Lemon",
+      "Mango",
+      "Orange",
+      "Peach",
+      "Pineapple",
+      "Strawberry"
+    ];
+
+    const statusEl = document.getElementById("status");
+    const fileInput = document.getElementById("fileInput");
+    const btnPredict = document.getElementById("btnPredict");
+    const preview = document.getElementById("preview");
+    const result = document.getElementById("result");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+
+    // Cargar modelo
+    async function loadModel() {
+      try {
+        session = await ort.InferenceSession.create("modelo_frutas_10.onnx");
+        statusEl.textContent = "Modelo de frutas cargado ✅";
+        btnPredict.disabled = false;
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = "Error cargando el modelo ONNX.";
+      }
+    }
+    loadModel();
+
+    // Preview imagen
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files[0];
+      result.textContent = "";
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = e => {
+        preview.innerHTML = `<img id="inputImage" src="${e.target.result}" alt="preview">`;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    // Preprocesar a [1,1,28,28]
+    function preprocessImage() {
+      const imgEl = document.getElementById("inputImage");
+      if (!imgEl) { alert("Primero selecciona una imagen."); return null; }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Encajar manteniendo proporción en el cuadrado 28x28
+      const size = Math.min(imgEl.naturalWidth, imgEl.naturalHeight);
+      const sx = (imgEl.naturalWidth - size) / 2;
+      const sy = (imgEl.naturalHeight - size) / 2;
+      ctx.drawImage(imgEl, sx, sy, size, size, 0, 0, 28, 28);
+
+      const { data } = ctx.getImageData(0, 0, 28, 28); // RGBA
+      const tensorData = new Float32Array(1 * 1 * 28 * 28);
+
+      for (let i = 0; i < 28 * 28; i++) {
+        const r = data[i * 4 + 0];
+        const g = data[i * 4 + 1];
+        const b = data[i * 4 + 2];
+        const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        let norm = gray / 255.0;      // [0,1]
+        norm = (norm - 0.5) / 0.5;    // -> [-1,1], igual que en Colab
+        tensorData[i] = norm;
+      }
+
+      return new ort.Tensor("float32", tensorData, [1, 1, 28, 28]);
+    }
+
+    function softmax(logits) {
+      const maxLogit = Math.max(...logits);
+      const exps = logits.map(x => Math.exp(x - maxLogit));
+      const sumExps = exps.reduce((a, b) => a + b, 0);
+      return exps.map(x => x / sumExps);
+    }
+
+    btnPredict.addEventListener("click", async () => {
+      if (!session) { alert("El modelo todavía no está cargado."); return; }
+      if (!fileInput.files[0]) { alert("Primero selecciona una imagen."); return; }
+
+      result.textContent = "Clasificando...";
+
+      try {
+        const inputTensor = preprocessImage();
+        if (!inputTensor) return;
+
+        const inputName = session.inputNames[0];
+        const feeds = { [inputName]: inputTensor };
+        const outputMap = await session.run(feeds);
+        const outputName = session.outputNames[0];
+        const logits = Array.from(outputMap[outputName].data);
+
+        const probs = softmax(logits);
+        let maxIdx = 0, maxProb = probs[0];
+        for (let i = 1; i < probs.length; i++) {
+          if (probs[i] > maxProb) { maxProb = probs[i]; maxIdx = i; }
+        }
+
+        const className = classNames[maxIdx] || `Clase ${maxIdx}`;
+        const conf = (maxProb * 100).toFixed(1);
+        result.textContent = `Predicción: ${className} (confianza: ${conf}%)`;
+      } catch (err) {
+        console.error(err);
+        result.textContent = "Error al ejecutar la predicción.";
+      }
+    });
+  </script>
+</body>
+</html>
